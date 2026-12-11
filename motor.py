@@ -1,13 +1,10 @@
 """Motor: áudio do PC -> Whisper -> tradução. Emite eventos para a interface."""
-import glob, json, os, queue, re, subprocess, sys, threading, time
+import json, os, queue, re, subprocess, sys, threading, time
 import numpy as np
 
-BASE = os.path.join(os.environ["LOCALAPPDATA"], "LegendasAoVivo")
-for d in glob.glob(os.path.join(sys.prefix, "Lib", "site-packages", "nvidia", "*", "bin")):
-    os.add_dll_directory(d)
-    os.environ["PATH"] = d + os.pathsep + os.environ["PATH"]
-
 import av
+from caminhos import BASE, pastas_cuda
+from idioma import T
 from tradutores import Revisor
 import ctranslate2
 from faster_whisper import WhisperModel
@@ -15,11 +12,20 @@ from faster_whisper.vad import VadOptions, get_speech_timestamps
 from tokenizers import Tokenizer
 
 SR = 16000
+
+
+def ligar_cuda():
+    """Deixa o ctranslate2 achar as bibliotecas da NVIDIA."""
+    for d in pastas_cuda():
+        os.add_dll_directory(d)
+        os.environ["PATH"] = d + os.pathsep + os.environ["PATH"]
+
+
 FIM_FRASE = re.compile(r"[.!?。！？…][\"'”’)]*$")
 
 PADRAO = {
     "origem": None, "destino": "pt", "ritmo": "equilibrado", "pausa": 0.5, "previa": True,
-    "dispositivo": None, "termos": "", "trocas": "fixe = legal\nconnosco = conosco\nespectáculo = espetáculo\nfacto = fato\nequipa = equipe\necrã = tela\ntelemóvel = celular\nautocarro = ônibus\ncontacto = contato\npara ti = para você", "disp_fala": "auto", "disp_trad": "auto",
+    "dispositivo": None, "termos": "", "trocas": {"pt": "fixe = legal\nconnosco = conosco\nespectáculo = espetáculo\nfacto = fato\nequipa = equipe\necrã = tela\ntelemóvel = celular\nautocarro = ônibus\ncontacto = contato\npara ti = para você"}, "disp_fala": "auto", "disp_trad": "auto",
     "pausado": False, "vozes": True, "sensib": 50, "max_vozes": 6,
     "tradutor": "local", "modelos": {}, "urls": {},
 }
@@ -47,9 +53,9 @@ def listar_saidas():
         p.terminate()
 
 
-def aplicar_trocas(texto, regras):
+def aplicar_trocas(texto, cfg):
     """Correções do usuário, uma por linha: "errado = certo"."""
-    for linha in regras.splitlines():
+    for linha in cfg["trocas"].get(cfg["destino"], "").splitlines():
         a, sep, b = linha.partition("=")
         if sep and a.strip():
             b = b.strip()
@@ -84,7 +90,7 @@ def fonte_loopback(fila, parar, erro, cfg):
             while not parar.is_set() and st.is_active() and cfg["dispositivo"] == nome and time.time() - ultimo[0] < 3:
                 time.sleep(0.2)
         except Exception as e:
-            erro(f"Áudio: {e}")
+            erro(f"{T('Áudio')}: {e}")
             parar.wait(2)
         finally:
             try:
@@ -235,7 +241,8 @@ class Motor:
             return WhisperModel(pasta, device="cpu", compute_type="int8", cpu_threads=8), "CPU"
 
     def _ouvir(self):
-        self.ev({"tipo": "status", "texto": "Carregando modelos…"})
+        self.ev({"tipo": "status", "texto": T("Carregando modelos…")})
+        ligar_cuda()
         self.w, onde = self._carregar_whisper()
         self.trad = Tradutor(os.path.join(BASE, "modelos", "nllb"), self.cfg["disp_trad"])
         threading.Thread(target=self._seguro, args=(self._traduzir,), daemon=True).start()
@@ -249,7 +256,8 @@ class Motor:
         alvo, args = (fonte_arquivo, (self.arquivo, self.fila, self.parar)) if self.arquivo else \
             (fonte_loopback, (self.fila, self.parar, lambda t: self.ev({"tipo": "erro", "texto": t}), self.cfg))
         threading.Thread(target=alvo, args=args, daemon=True).start()
-        self.ev({"tipo": "status", "texto": f"Ouvindo o áudio do PC (fala: {onde}, tradução: {'GPU' if self.trad.gpu else 'CPU'})"})
+        self.ev({"tipo": "status", "texto": T("Ouvindo o áudio do PC (fala: {}, tradução: {})").format(
+            onde, "GPU" if self.trad.gpu else "CPU")})
 
         vad = VadOptions(min_silence_duration_ms=200, speech_pad_ms=100)
         ream, buf, novo = Reamostrador(), np.zeros(0, np.float32), 0
@@ -348,7 +356,7 @@ class Motor:
         while not self.parar.wait(2):
             t = self.ocupado
             if t and time.time() - t > 6:
-                self.ev({"tipo": "erro", "texto": "Placa de vídeo sobrecarregada (jogo aberto?). As legendas estão paradas."})
+                self.ev({"tipo": "erro", "texto": T("Placa de vídeo sobrecarregada (jogo aberto?). As legendas estão paradas.")})
 
     def _quem(self, x, gravar):
         if not (self.vozes and self.cfg["vozes"]):
@@ -409,7 +417,7 @@ class Motor:
             if item[1] == self.cfg["destino"] or item[1] not in IDIOMAS:
                 continue  # nada a traduzir
             t = self.trad(item[0], item[1], self.cfg["destino"], RITMOS[self.cfg["ritmo"]][3] if tipo == "final" else 1)
-            t = aplicar_trocas(t, self.cfg["trocas"])
+            t = aplicar_trocas(t, self.cfg)
             e = {"tipo": tipo, "original": item[0], "texto": t, "lingua": item[1], "voz": item[2]}
             if tipo == "final":
                 self.num += 1

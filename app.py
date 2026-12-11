@@ -1,18 +1,23 @@
 """Legendas ao Vivo: legenda traduzida por cima da tela."""
 import ctypes, ctypes.wintypes, json, os, sys, time
-if sys.stdout is None or os.path.basename(sys.executable).lower().startswith("pythonw"):  # pythonw não tem console
-    _d = os.path.join(os.environ["LOCALAPPDATA"], "LegendasAoVivo")
-    os.makedirs(_d, exist_ok=True)
-    sys.stdout = sys.stderr = open(os.path.join(_d, "log.txt"), "w", encoding="utf-8", buffering=1)
+from caminhos import BASE
+if sys.stdout is None or os.path.basename(sys.executable).lower().startswith("pythonw"):  # sem console
+    os.makedirs(BASE, exist_ok=True)
+    sys.stdout = sys.stderr = open(os.path.join(BASE, "log.txt"), "w", encoding="utf-8", buffering=1)
+import idioma
 import motor
-from motor import BASE, IDIOMAS, Motor
+from idioma import T
+import preparar
+import tradutores
+from motor import IDIOMAS, Motor
 from configuracoes import ESTILOS, Configuracoes
 from PySide6.QtCore import QAbstractNativeEventFilter, QLockFile, QObject, QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QCursor, QFont, QIcon, QPainter, QPen, QPixmap,
                            QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument)
-from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QSystemTrayIcon, QWidget
 
-VERSAO = "1.0"
+VERSAO = "1.1"
 ARQ = os.path.join(BASE, "config.json")
 PADRAO = {**motor.PADRAO,
           # lugar e tamanho
@@ -24,10 +29,28 @@ PADRAO = {**motor.PADRAO,
           # fundo
           "fundo": "caixa", "cor_fundo": "#0a0c12", "opacidade": 80, "cantos": 12, "borda": 0, "cor_borda": "#2563eb",
           # geral
-          "some": 8, "salvar": False, "atalhos": True, "meus_estilos": {},
+          "interface": None, "some": 8, "salvar": False, "atalhos": True, "na_bandeja": False, "avisado": False, "meus_estilos": {},
           "cores_vozes": ["#ffffff", "#ffd84d", "#5ad1ff", "#7dff8a", "#ff8fc7", "#ffa95c", "#c3a6ff", "#ff7b7b"]}
-VK = {1: (0x4C, "ocultar"), 2: (0x50, "pausar"), 3: (0x26, "maior"), 4: (0x28, "menor")}  # L, P, seta cima, seta baixo
+VK = {1: (0x4C, "ocultar"), 2: (0x50, "pausar"), 3: (0x26, "maior"), 4: (0x28, "menor"),
+      5: (0x54, "idioma")}  # L, P, seta cima, seta baixo, T
 EXEMPLO = [("Esta é uma legenda de exemplo.", 0), ("E esta é a fala de outra pessoa.", 1)]
+
+
+def ler_config():
+    cfg, lido = json.loads(json.dumps(PADRAO)), {}
+    try:
+        with open(ARQ, encoding="utf-8") as f:
+            lido = {k: v for k, v in json.load(f).items() if k in PADRAO}
+    except (OSError, ValueError, AttributeError):
+        pass
+    cfg.update(lido)
+    if not isinstance(cfg["trocas"], dict):  # versão 1.0 guardava só as do português
+        cfg["trocas"] = {"pt": str(cfg["trocas"])}
+    cfg["interface"] = idioma.definir(cfg["interface"])
+    if "destino" not in lido:
+        cfg["destino"] = cfg["interface"]  # primeira vez: legenda no idioma do Windows
+    cfg["pausado"] = False
+    return cfg
 
 
 class Ponte(QObject):
@@ -78,21 +101,15 @@ class Legenda(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
-        self.cfg = json.loads(json.dumps(PADRAO))
-        try:
-            with open(ARQ, encoding="utf-8") as f:
-                self.cfg.update({k: v for k, v in json.load(f).items() if k in PADRAO})
-        except (OSError, ValueError, AttributeError):
-            pass
-        self.cfg["pausado"] = False
+        self.cfg = ler_config()
         self.historia, self.atual, self.voz = [], "", None  # historia: [id, texto, voz]
         self.arrasto = self.puxando = self.arq_txt = self.janela = self.texto = None
         self.moveu = False
         self.menu = self._menu()
         self.bandeja = QSystemTrayIcon(icone(), self)
-        self.bandeja.setToolTip(f"Legendas ao Vivo {VERSAO}")
+        self.bandeja.setToolTip(f"{T('Legendas ao Vivo')} {VERSAO}")
         self.bandeja.setContextMenu(self.menu)
-        self.bandeja.activated.connect(lambda r: self.abrir_config() if r == QSystemTrayIcon.DoubleClick else None)
+        self.bandeja.activated.connect(lambda r: self.alternar_janela() if r == QSystemTrayIcon.Trigger else None)
         self.bandeja.show()
         self.some = QTimer(self, singleShot=True)
         self.some.timeout.connect(self.limpar)
@@ -101,7 +118,7 @@ class Legenda(QWidget):
         self.atalhos.ligar(self.cfg["atalhos"])
         for sinal in (QApplication.instance().screenAdded, QApplication.instance().screenRemoved):
             sinal.connect(lambda *_: QTimer.singleShot(500, self.desenhar))
-        self.mostrar("Iniciando…")
+        self.mostrar(T("Iniciando…"))
         self.show()
         self.ponte = Ponte()
         self.ponte.evento.connect(self.receber)
@@ -111,41 +128,64 @@ class Legenda(QWidget):
     # ------------------------------------------------------------ menu e ações
     def _menu(self):
         m = QMenu()
-        m.addAction("Configurações…", self.abrir_config)
-        self.a_pausa = QAction("Pausar legendas", m, checkable=True)
+        a = m.addAction(T("Abrir o app"), self.abrir_config)
+        m.setDefaultAction(a)
+        a = QAction(T("Mostrar legendas"), m, checkable=True)
+        m.aboutToShow.connect(lambda a=a: a.setChecked(self.isVisible()))
+        a.triggered.connect(lambda v: self.setVisible(v))
+        m.addAction(a)
+        self.a_pausa = QAction(T("Pausar legendas"), m, checkable=True, checked=self.cfg["pausado"])
         self.a_pausa.toggled.connect(lambda v: self.mudar("pausado", v))
         m.addAction(self.a_pausa)
         m.addSeparator()
-        sub = m.addMenu("Estilo")
+        sub = m.addMenu(T("Estilo"))
         sub.aboutToShow.connect(lambda: self._menu_estilos(sub))
         for titulo, chave, op in (
             ("Lugar na tela", "lugar", [("Em cima", "cima-centro"), ("No meio", "meio-centro"), ("Embaixo", "baixo-centro")]),
             ("Tamanho da letra", "fonte", [("Pequena", 20), ("Média", 26), ("Grande", 36), ("Enorme", 50)]),
             ("Idioma do vídeo", "origem", [("Detectar automaticamente", None)] + [(n, k) for k, (n, _) in IDIOMAS.items()]),
             ("Traduzir para", "destino", [(n, k) for k, (n, _) in IDIOMAS.items()]),
+            ("Traduzir com", "tradutor", [(x["nome"], k) for k, x in tradutores.SERVICOS.items()]),
         ):
-            sub2, g = m.addMenu(titulo), QActionGroup(m)
+            sub2, g = m.addMenu(T(titulo)), QActionGroup(m)
             g.setExclusionPolicy(QActionGroup.ExclusionPolicy.ExclusiveOptional)
             for nome, v in op:
-                a = QAction(nome, g, checkable=True)
-                a.triggered.connect(lambda _=False, c=chave, v=v: self.mudar(c, v))
+                a = QAction(T(nome), g, checkable=True)
+                a.triggered.connect(lambda _=False, c=chave, v=v: self.mudar_pelo_menu(c, v))
                 sub2.addAction(a)
                 sub2.aboutToShow.connect(lambda a=a, c=chave, v=v: a.setChecked(self.cfg[c] == v))
-        m.addAction("Esquecer as vozes (vídeo novo)", self.zerar_vozes)
+        m.addAction(T("Esquecer as vozes (vídeo novo)"), self.zerar_vozes)
         m.addSeparator()
-        m.addAction("Mostrar/ocultar", self.alternar)
-        m.addAction("Sair", self.sair)
+        m.addAction(T("Sair"), self.sair)
         return m
 
     def _menu_estilos(self, sub):
         sub.clear()
         for nome, est in {**ESTILOS, **self.cfg["meus_estilos"]}.items():
-            sub.addAction(nome, lambda e=est: self.aplicar_estilo(e))
+            sub.addAction(T(nome), lambda e=est: self.aplicar_estilo(e))
 
     def aplicar_estilo(self, est):
         cores = list(self.cfg["cores_vozes"])
         cores[0] = est.get("cor", cores[0])  # a primeira voz acompanha a cor do estilo
         self.mudar_varios({**{k: v for k, v in est.items() if k in PADRAO}, "cores_vozes": est.get("cores_vozes", cores)})
+
+    def trocar_interface(self, codigo):
+        novos = {"interface": codigo}
+        if self.cfg["destino"] == self.cfg["interface"]:
+            novos["destino"] = codigo  # a legenda acompanha o idioma do app
+        idioma.definir(codigo)
+        self.mudar_varios(novos)
+        velho, self.menu = self.menu, self._menu()
+        self.bandeja.setContextMenu(self.menu)
+        self.bandeja.setToolTip(f"{T('Legendas ao Vivo')} {VERSAO}")
+        velho.deleteLater()
+
+    def trocar_destino(self):
+        ordem = ["pt", "en", "es"]
+        d = self.cfg["destino"]
+        novo = ordem[(ordem.index(d) + 1) % 3] if d in ordem else self.cfg["interface"]
+        self.mudar("destino", novo)
+        self.mostrar(T("Traduzindo para: {}").format(T(IDIOMAS[novo][0])))
 
     def alternar(self):
         self.setVisible(not self.isVisible())
@@ -155,14 +195,27 @@ class Legenda(QWidget):
             self.alternar()
         elif qual == "pausar":
             self.a_pausa.toggle()
+        elif qual == "idioma":
+            self.trocar_destino()
         else:
             self.mudar("fonte", min(90, max(12, self.cfg["fonte"] + (2 if qual == "maior" else -2))))
+
+    def mudar_pelo_menu(self, chave, v):
+        self.mudar(chave, v)
+        if self.janela and self.janela.isVisible():
+            self.janela.montar()
+
+    def alternar_janela(self):
+        if self.janela and self.janela.isVisible():
+            self.janela.para_bandeja()
+        else:
+            self.abrir_config()
 
     def abrir_config(self):
         if not self.janela:
             self.janela = Configuracoes(self)
         self.janela.montar()
-        self.janela.show()
+        self.janela.showNormal()
         self.janela.raise_()
         self.janela.activateWindow()
         self.desenhar()
@@ -180,7 +233,7 @@ class Legenda(QWidget):
         if "atalhos" in novos:
             self.atalhos.ligar(novos["atalhos"])
         if "pausado" in novos:
-            self.mostrar("Legendas pausadas" if novos["pausado"] else "Ouvindo…")
+            self.mostrar(T("Legendas pausadas" if novos["pausado"] else "Ouvindo…"))
         self.desenhar()
 
     def religar_tradutor(self):
@@ -195,6 +248,7 @@ class Legenda(QWidget):
         novos = json.loads(json.dumps(PADRAO))
         for k in ("modelos", "urls", "meus_estilos"):  # não perde o que a pessoa criou
             novos[k] = self.cfg[k]
+        novos["interface"] = novos["destino"] = self.cfg["interface"]
         self.a_pausa.setChecked(False)
         self.mudar_varios(novos)
         self.limpar()
@@ -243,7 +297,7 @@ class Legenda(QWidget):
             pasta = os.path.join(BASE, "traducoes")
             os.makedirs(pasta, exist_ok=True)
             self.arq_txt = os.path.join(pasta, time.strftime("%Y-%m-%d_%Hh%M.txt"))
-        voz = "" if e["voz"] is None else f"Voz {e['voz'] + 1}: "
+        voz = "" if e["voz"] is None else T("Voz {}: ").format(e["voz"] + 1)
         with open(self.arq_txt, "a", encoding="utf-8") as f:
             f.write(f"[{time.strftime('%H:%M:%S')}] {voz}{e['texto']}\n")
 
@@ -271,7 +325,7 @@ class Legenda(QWidget):
         antigas = self.historia[-n:] if n else []
         ls = [(t[-220:], v) for _, t, v in antigas] + ([(self.atual, self.voz)] if self.atual else [])
         if not ls and self.janela and self.janela.isVisible():
-            ls = EXEMPLO
+            ls = [(T(t), v) for t, v in EXEMPLO]
         return [(t.upper() if self.cfg["maiusculas"] else t, v) for t, v in ls if t]
 
     def _documento(self, ls, larg, cor=None, contorno=0):
@@ -430,19 +484,31 @@ class Legenda(QWidget):
         os._exit(0)
 
 
-if __name__ == "__main__":
+def principal():
     q = QApplication(sys.argv)
     q.setQuitOnLastWindowClosed(False)
     q.setWindowIcon(icone())
     os.makedirs(BASE, exist_ok=True)
+    cfg = ler_config()  # define o idioma das mensagens
     trava = QLockFile(os.path.join(BASE, "app.lock"))
     trava.setStaleLockTime(0)
-    if not trava.tryLock(100):
-        QMessageBox.information(None, "Legendas ao Vivo", "O app já está aberto. Procure o ícone azul perto do relógio.")
-        sys.exit(0)
-    if not all(os.path.exists(os.path.join(BASE, "modelos", *m)) for m in
-               (("whisper", "model.bin"), ("nllb", "model.bin"), ("voz", "voz.onnx"))):
-        QMessageBox.warning(None, "Legendas ao Vivo", "Faltam os modelos. Abra primeiro o arquivo Instalar.bat.")
-        sys.exit(1)
+    if not trava.tryLock(100):  # já está aberto: só traz a janela para a frente
+        s = QLocalSocket()
+        s.connectToServer("LegendasAoVivo")
+        s.waitForConnected(1000)
+        return 0
+    falta = preparar.faltando()
+    if falta and preparar.Preparar(falta).exec() != QDialog.Accepted:
+        return 1
     j = Legenda()
-    sys.exit(q.exec())
+    servidor = QLocalServer()
+    QLocalServer.removeServer("LegendasAoVivo")
+    servidor.newConnection.connect(lambda: (servidor.nextPendingConnection().close(), j.abrir_config()))
+    servidor.listen("LegendasAoVivo")
+    if not cfg["na_bandeja"]:
+        j.abrir_config()
+    return q.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(principal())

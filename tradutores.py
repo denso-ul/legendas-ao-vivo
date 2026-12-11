@@ -3,9 +3,11 @@ import ctypes, ctypes.wintypes as wt, json, os, queue, threading, time
 import urllib.error, urllib.parse, urllib.request
 
 import anthropic
+from caminhos import BASE as PASTA
+from idioma import T
 
-PASTA = os.path.join(os.environ["LOCALAPPDATA"], "LegendasAoVivo")
-NOMES = {"pt": "português do Brasil, natural e coloquial"}
+NOMES = {"pt": "português do Brasil, natural e coloquial", "en": "inglês americano, natural e coloquial",
+         "es": "espanhol latino-americano neutro, natural e coloquial"}
 
 # tipo: ia-claude | ia (formato OpenAI) | deepl | google | libre
 # url: endereço padrão; modelo: se pede modelo; chave: "sim", "nao" ou "opcional"
@@ -86,8 +88,8 @@ def tem_chave(serv):
 class Falha(Exception):
     """texto para a tela; permanente = não adianta tentar de novo sozinho"""
 
-    def __init__(self, texto, permanente=False):
-        super().__init__(texto)
+    def __init__(self, texto, permanente=False, *valores):
+        super().__init__(T(texto).format(*valores))
         self.permanente = permanente
 
 
@@ -118,7 +120,7 @@ def _http(url, cab=None, corpo=None, tempo=8):
             raise Falha("limite de uso atingido.")
         if c == 404:
             raise Falha("modelo ou endereço não encontrado.", True)
-        raise Falha(f"erro {c}.", c < 500)
+        raise Falha("erro {}.", c < 500, c)
     except (urllib.error.URLError, TimeoutError, ConnectionError):
         raise Falha("sem resposta do serviço.")
     except ValueError:
@@ -135,7 +137,7 @@ def _claude_falha(e):
     if isinstance(e, anthropic.APIStatusError):
         if e.status_code == 402 or "credit" in str(e.message).lower():
             return Falha("sem créditos na conta.", True)
-        return Falha(f"erro {e.status_code}.", e.status_code < 500)
+        return Falha("erro {}.", e.status_code < 500, e.status_code)
     if isinstance(e, anthropic.APIConnectionError):  # inclui tempo esgotado
         return Falha("sem resposta da internet.")
     return Falha("falta a chave.", True)
@@ -177,18 +179,19 @@ class Online:
                 self.claude.models.list(limit=1)
             except Exception as e:
                 raise _claude_falha(e)
-            return "Chave aceita. O saldo só é conferido na primeira tradução."
+            return T("Chave aceita. O saldo só é conferido na primeira tradução.")
         if t == "ia":
             self.listar_modelos()
-            return "Conectado." if self.modelo else "Conectado. Agora escolha um modelo."
+            return T("Conectado." if self.modelo else "Conectado. Agora escolha um modelo.")
         if t == "deepl":
             u = _http(self._deepl() + "/v2/usage", {"Authorization": f"DeepL-Auth-Key {self.chave}"})
-            return f"Chave aceita. Usados {u.get('character_count', 0)} de {u.get('character_limit', 0)} caracteres."
+            return T("Chave aceita. Usados {} de {} caracteres.").format(u.get("character_count", 0),
+                                                                        u.get("character_limit", 0))
         if t == "google":
             _http(self.url + "/languages", {"X-goog-api-key": self.chave})
-            return "Chave aceita."
+            return T("Chave aceita.")
         _http(self.url + "/languages")
-        return "Conectado."
+        return T("Conectado.")
 
     def traduzir(self, texto, de, nomes, contexto):
         t, para = self.s["tipo"], self.cfg["destino"]
@@ -244,7 +247,7 @@ class Online:
 
 def em_frase(serv, f):
     """Mensagem de erro pronta para a tela."""
-    return f"{SERVICOS[serv]['nome']}: {f}"
+    return f"{T(SERVICOS[serv]['nome'])}: {f}"
 
 
 class Revisor:
@@ -272,7 +275,7 @@ class Revisor:
             # atrasou demais ou desligou: fica a tradução local
             texto = self._tentar(e) if self.ligado() and self.fila.qsize() < 3 else None
             if texto:
-                e = {**e, "texto": self.trocas(texto, self.cfg["trocas"])}
+                e = {**e, "texto": self.trocas(texto, self.cfg)}
             self.contexto = (self.contexto + [(e["original"], e["texto"])])[-4:]
             self.ev({**e, "tipo": "revisao"})
 
@@ -290,4 +293,4 @@ class Revisor:
             print("tradutor:", serv, type(x).__name__, f)
             if str(f) != self.ult_erro:
                 self.ult_erro = str(f)
-                self.ev({"tipo": "aviso", "texto": em_frase(serv, f) + " Usando o tradutor gratuito."})
+                self.ev({"tipo": "aviso", "texto": em_frase(serv, f) + T(" Usando o tradutor gratuito.")})

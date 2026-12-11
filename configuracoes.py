@@ -1,9 +1,12 @@
 """Janela de configurações: tudo vale na hora, exceto onde indicado."""
 import os, threading
 
+import idioma
 import tradutores
-from motor import BASE, IDIOMAS, listar_saidas
-from PySide6.QtCore import Qt, QTimer, Signal
+from idioma import T
+from caminhos import BASE
+from motor import IDIOMAS, listar_saidas
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QFontComboBox, QFormLayout, QFrame,
                                QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
@@ -39,9 +42,8 @@ class Configuracoes(QWidget):
     achados = Signal(list)
 
     def __init__(self, leg):
-        super().__init__(None, Qt.Window | Qt.WindowStaysOnTopHint)
+        super().__init__(None, Qt.Window)
         self.leg, self.cfg = leg, leg.cfg
-        self.setWindowTitle("Legendas ao Vivo: configurações")
         self.resize(660, 600)
         self.cx = QVBoxLayout(self)
         self.abas = None
@@ -49,6 +51,7 @@ class Configuracoes(QWidget):
         self.achados.connect(self.mostrar_modelos)
 
     def montar(self):
+        self.setWindowTitle(T("Legendas ao Vivo"))
         aberta = self.abas.currentIndex() if self.abas else 0
         while self.cx.count():
             w = self.cx.takeAt(0).widget()
@@ -80,7 +83,7 @@ class Configuracoes(QWidget):
         fam = QFontComboBox()
         fam.setCurrentFont(QFont(self.cfg["familia"]))
         fam.currentFontChanged.connect(lambda x: self.leg.mudar("familia", x.family()))
-        f.addRow("Tipo de letra", fam)
+        f.addRow(T("Tipo de letra"), fam)
         self.marca(f, "Negrito", "negrito")
         self.marca(f, "Itálico", "italico")
         self.marca(f, "TUDO EM MAIÚSCULAS", "maiusculas")
@@ -109,17 +112,24 @@ class Configuracoes(QWidget):
         self.regua(f, "Separar vozes", "sensib", 0, 100, "%")
         self.regua(f, "Máximo de vozes", "max_vozes", 1, 8, " vozes")
         for k in range(len(self.cfg["cores_vozes"])):
-            self.cor(f, f"Cor da voz {k + 1}", ("cores_vozes", k))
+            self.cor(f, T("Cor da voz {}").format(k + 1), ("cores_vozes", k))
         self.botao(f, "Esquecer as vozes (vídeo novo)", self.leg.zerar_vozes)
         self.nota(f, "Se vozes diferentes saem com a mesma cor, aumente “Separar vozes”; "
                      "se a mesma pessoa muda de cor, diminua.")
 
         f = self.aba("Idiomas")
+        c = QComboBox()
+        for n, k in idioma.INTERFACES:
+            c.addItem(n, k)
+        c.setCurrentIndex(c.findData(self.cfg["interface"]))
+        c.currentIndexChanged.connect(lambda k: (self.leg.trocar_interface(idioma.INTERFACES[k][1]), self.refazer()))
+        f.addRow(T("Idioma do app"), c)
+        self.lista(f, "Traduzir para", "destino", linguas, refaz=True)
         self.lista(f, "Idioma do vídeo", "origem", [("Detectar automaticamente", None)] + linguas)
-        self.lista(f, "Traduzir para", "destino", linguas)
         self.nota(f, "Se você já sabe o idioma do vídeo, escolha-o: evita erros de detecção.")
         self.texto(f, "Nomes e termos do vídeo", "termos", "Ex.: Minecraft, Elon Musk, Roblox Studio")
-        self.texto(f, "Correções da tradução", "trocas", "Uma por linha:  errado = certo")
+        self.texto(f, "Correções da tradução", ("trocas", self.cfg["destino"]), "Uma por linha:  errado = certo")
+        self.nota(f, "As correções valem só para o idioma escolhido em “Traduzir para”.")
 
         self.aba_tradutor()
 
@@ -137,8 +147,10 @@ class Configuracoes(QWidget):
                                                                ("Processador (bem mais lento)", "cpu")])
         self.lista(f, "Tradutor gratuito usando*", "disp_trad", [("Automático", "auto"), ("Placa de vídeo", "gpu"),
                                                                  ("Processador (poupa a placa)", "cpu")])
+        self.marca(f, "Abrir direto na bandeja", "na_bandeja")
         self.marca(f, "Atalhos de teclado", "atalhos")
-        self.nota(f, "Ctrl+Alt+L mostra ou oculta · Ctrl+Alt+P pausa · Ctrl+Alt+↑ ou ↓ muda o tamanho da letra")
+        self.nota(f, "Ctrl+Alt+L mostra ou oculta · Ctrl+Alt+P pausa · Ctrl+Alt+T troca o idioma da legenda (português, inglês, "
+                     "espanhol) · Ctrl+Alt+↑ ou ↓ muda o tamanho da letra")
         self.marca(f, "Salvar as traduções em texto", "salvar")
         self.botao(f, "Abrir pasta das traduções salvas", self.abrir_pasta)
         self.nota(f, "* Vale a partir da próxima vez que o app abrir.")
@@ -146,13 +158,14 @@ class Configuracoes(QWidget):
         rodape = QWidget()
         h = QHBoxLayout(rodape)
         h.setContentsMargins(0, 0, 0, 0)
-        b = QPushButton("Restaurar padrões")
+        b = QPushButton(T("Restaurar padrões"))
         b.clicked.connect(self.restaurar)
         h.addWidget(b)
         h.addStretch()
-        b = QPushButton("Fechar")
-        b.clicked.connect(self.close)
-        h.addWidget(b)
+        for nome, acao in (("Sair", self.leg.sair), ("Minimizar para a bandeja", self.para_bandeja)):
+            b = QPushButton(T(nome))
+            b.clicked.connect(lambda _=False, a=acao: a())
+            h.addWidget(b)
         self.cx.addWidget(rodape)
         self.abas.setCurrentIndex(aberta)
 
@@ -168,7 +181,7 @@ class Configuracoes(QWidget):
         g.setSpacing(6)
         todos = {**ESTILOS, **self.cfg["meus_estilos"]}
         for i, (nome, est) in enumerate(todos.items()):
-            b = QPushButton(nome)
+            b = QPushButton(T(nome))
             # o botão já mostra como a legenda fica
             fundo = "#3a3f4a" if est["fundo"] == "nenhum" else est["cor_fundo"]
             borda = est["cor_borda"] if est["borda"] else "#5b6270"
@@ -178,21 +191,21 @@ class Configuracoes(QWidget):
                             "QPushButton:hover{border-color:#60a5fa}")
             b.clicked.connect(lambda _=False, e=est: (self.leg.aplicar_estilo(e), self.refazer()))
             g.addWidget(b, i // 3, i % 3)
-        f.addRow("Estilo", w)
+        f.addRow(T("Estilo"), w)
         w, h = QWidget(), QHBoxLayout()
         w.setLayout(h)
         h.setContentsMargins(0, 0, 0, 0)
-        b = QPushButton("Guardar o visual atual como estilo…")
+        b = QPushButton(T("Guardar o visual atual como estilo…"))
         b.clicked.connect(self.guardar_estilo)
         h.addWidget(b)
         if self.cfg["meus_estilos"]:
-            b = QPushButton("Apagar um estilo…")
+            b = QPushButton(T("Apagar um estilo…"))
             b.clicked.connect(self.apagar_estilo)
             h.addWidget(b)
         f.addRow("", w)
 
     def guardar_estilo(self):
-        nome, ok = QInputDialog.getText(self, "Guardar estilo", "Nome do estilo:")
+        nome, ok = QInputDialog.getText(self, T("Guardar estilo"), T("Nome do estilo:"))
         nome = nome.strip()[:20]
         if ok and nome and nome not in ESTILOS:
             est = {k: self.cfg[k] for k in CHAVES_ESTILO + ["cores_vozes"]}
@@ -200,7 +213,7 @@ class Configuracoes(QWidget):
             self.refazer()
 
     def apagar_estilo(self):
-        nome, ok = QInputDialog.getItem(self, "Apagar estilo", "Qual estilo apagar?", list(self.cfg["meus_estilos"]), 0, False)
+        nome, ok = QInputDialog.getItem(self, T("Apagar estilo"), T("Qual estilo apagar?"), list(self.cfg["meus_estilos"]), 0, False)
         if ok:
             self.leg.mudar("meus_estilos", {k: v for k, v in self.cfg["meus_estilos"].items() if k != nome})
             self.refazer()
@@ -210,10 +223,10 @@ class Configuracoes(QWidget):
         f = self.aba("Tradutor")
         c = QComboBox()
         for k, s in tradutores.SERVICOS.items():
-            c.addItem(s["nome"], k)
+            c.addItem(T(s["nome"]), k)
         c.setCurrentIndex(max(0, c.findData(self.cfg["tradutor"])))
         c.currentIndexChanged.connect(lambda i: (self.leg.mudar("tradutor", c.itemData(i)), self.refazer()))
-        f.addRow("Traduzir com", c)
+        f.addRow(T("Traduzir com"), c)
         self.estado = QLabel(wordWrap=True)
         self.serv = c.currentData()
         s = tradutores.SERVICOS[self.serv]
@@ -227,16 +240,16 @@ class Configuracoes(QWidget):
             e.setPlaceholderText("https://…/v1")
             serv = self.serv
             e.editingFinished.connect(lambda: self.leg.mudar("urls", {**self.cfg["urls"], serv: e.text().strip()}))
-            f.addRow("Endereço", e)
+            f.addRow(T("Endereço"), e)
         if s.get("chave") != "nao":
             self.campo = QLineEdit()
             self.campo.setEchoMode(QLineEdit.Password)
-            f.addRow("Chave da API" + (" (opcional)" if s["chave"] == "opcional" else ""), self.campo)
+            f.addRow(T("Chave da API") + (T(" (opcional)") if s["chave"] == "opcional" else ""), self.campo)
             w, h = QWidget(), QHBoxLayout()
             w.setLayout(h)
             h.setContentsMargins(0, 0, 0, 0)
             for nome, acao in (("Salvar chave", self.salvar_chave), ("Apagar chave", self.apagar_chave)):
-                b = QPushButton(nome)
+                b = QPushButton(T(nome))
                 b.clicked.connect(lambda _=False, a=acao: a())
                 h.addWidget(b)
             f.addRow(w)
@@ -245,10 +258,10 @@ class Configuracoes(QWidget):
             self.modelo.setEditable(True)
             self.modelo.addItems(s.get("modelos", []))
             self.modelo.setCurrentText(self.cfg["modelos"].get(self.serv) or s["modelo"])
-            self.modelo.lineEdit().setPlaceholderText("busque e escolha um modelo")
+            self.modelo.lineEdit().setPlaceholderText(T("busque e escolha um modelo"))
             self.modelo.currentTextChanged.connect(
                 lambda t, k=self.serv: self.leg.mudar("modelos", {**self.cfg["modelos"], k: t.strip()}))
-            f.addRow("Modelo", self.modelo)
+            f.addRow(T("Modelo"), self.modelo)
             self.botao(f, "Buscar modelos disponíveis", self.buscar_modelos)
         self.botao(f, "Testar (sem custo)", self.testar)
         f.addRow(self.estado)
@@ -256,21 +269,21 @@ class Configuracoes(QWidget):
         if self.serv == "ollama":
             self.nota(f, "O Ollama roda no seu PC: nada sai dele e não há custo por uso.")
             return
-        onde = f" A chave é criada em {s['site']}." if s.get("site") else ""
-        self.nota(f, f"O texto das falas (nunca o áudio) é enviado a este serviço, que pode cobrar pelo uso.{onde} "
-                     "A chave fica criptografada neste PC. Se o serviço falhar, o tradutor gratuito continua.")
+        onde = T(" A chave é criada em {}.").format(s["site"]) if s.get("site") else ""
+        self.nota(f, T("O texto das falas (nunca o áudio) é enviado a este serviço, que pode cobrar pelo uso.") + onde +
+                  T(" A chave fica criptografada neste PC. Se o serviço falhar, o tradutor gratuito continua."))
 
     def mostrar_chave(self):
         if tradutores.SERVICOS[self.serv].get("chave") == "nao":
-            self.estado.setText("Não precisa de chave. O programa precisa estar aberto neste PC.")
+            self.estado.setText(T("Não precisa de chave. O programa precisa estar aberto neste PC."))
             return
         tem = tradutores.tem_chave(self.serv)
-        self.estado.setText("Há uma chave salva." if tem else "Nenhuma chave salva.")
-        self.campo.setPlaceholderText("cole aqui para trocar" if tem else "cole aqui a sua chave")
+        self.estado.setText(T("Há uma chave salva." if tem else "Nenhuma chave salva."))
+        self.campo.setPlaceholderText(T("cole aqui para trocar" if tem else "cole aqui a sua chave"))
 
     def salvar_chave(self):
         if not self.campo.text().strip():
-            self.estado.setText("Cole a chave primeiro.")
+            self.estado.setText(T("Cole a chave primeiro."))
             return
         tradutores.guardar_chave(self.serv, self.campo.text())
         self.campo.clear()
@@ -283,14 +296,14 @@ class Configuracoes(QWidget):
         self.mostrar_chave()
 
     def _segundo_plano(self, tarefa):
-        self.estado.setText("Conectando…")
+        self.estado.setText(T("Conectando…"))
         serv = self.serv
 
         def rodar():
             try:
                 tarefa(tradutores.Online(serv, self.cfg))
             except Exception as e:
-                t = str(e) if isinstance(e, tradutores.Falha) else "resposta inesperada do serviço."
+                t = str(e) if isinstance(e, tradutores.Falha) else T("resposta inesperada do serviço.")
                 self.testado.emit(t[:1].upper() + t[1:])
         threading.Thread(target=rodar, daemon=True).start()
 
@@ -309,7 +322,7 @@ class Configuracoes(QWidget):
         self.modelo.addItems(lista)
         self.modelo.setCurrentText(atual)
         self.modelo.blockSignals(False)
-        self.estado.setText(f"{len(lista)} modelos encontrados. Abra a lista e escolha um.")
+        self.estado.setText(T("{} modelos encontrados. Abra a lista e escolha um.").format(len(lista)))
 
     # ------------------------------------------------------------ ações
     def restaurar(self):
@@ -321,9 +334,24 @@ class Configuracoes(QWidget):
         os.makedirs(p, exist_ok=True)
         os.startfile(p)
 
+    def para_bandeja(self):
+        """Some da barra de tarefas; o app continua no ícone perto do relógio."""
+        self.hide()
+        self.setWindowState(Qt.WindowNoState)
+        self.leg.desenhar()  # tira o exemplo da tela
+        if not self.cfg["avisado"]:
+            self.leg.mudar("avisado", True)
+            self.leg.bandeja.showMessage(T("Legendas ao Vivo"),
+                                         T("O app continua aqui. Clique com o botão direito para ver as opções."))
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.WindowStateChange and self.isMinimized():
+            QTimer.singleShot(0, self.para_bandeja)
+
     def closeEvent(self, e):
-        super().closeEvent(e)
-        QTimer.singleShot(0, self.leg.desenhar)  # tira o exemplo da tela
+        e.ignore()
+        self.para_bandeja()
 
     # ------------------------------------------------------------ peças
     def aba(self, nome):
@@ -334,11 +362,11 @@ class Configuracoes(QWidget):
         r.setWidgetResizable(True)
         r.setFrameShape(QFrame.NoFrame)
         r.setWidget(w)
-        self.abas.addTab(r, nome)
+        self.abas.addTab(r, T(nome))
         return f
 
     def titulo(self, f, txt):
-        f.addRow(QLabel(f"<b>{txt}</b>"))
+        f.addRow(QLabel(f"<b>{T(txt)}</b>"))
 
     def grade_lugar(self, f):
         w, g = QWidget(), QGridLayout()
@@ -352,29 +380,29 @@ class Configuracoes(QWidget):
                 b = QPushButton(("↖↑↗", "←•→", "↙↓↘")[i][k])
                 b.setCheckable(True)
                 b.setChecked(self.cfg["lugar"] == lugar)
-                b.setToolTip(lugar.replace("-", " / "))
+                b.setToolTip(" / ".join(T(x) for x in lugar.split("-")))
                 b.setStyleSheet("QPushButton:checked{background:#2563eb;color:white}")
                 b.clicked.connect(lambda _=False, x=lugar: self.por_em(x))
                 self.botoes_lugar[lugar] = b
                 g.addWidget(b, i, k)
-        f.addRow("Lugar na tela", w)
+        f.addRow(T("Lugar na tela"), w)
 
     def por_em(self, lugar):
         self.leg.mudar("lugar", lugar)
         for l, b in self.botoes_lugar.items():
             b.setChecked(l == lugar)
 
-    def lista(self, f, rotulo, chave, op):
+    def lista(self, f, rotulo, chave, op, refaz=False):
         c = QComboBox()
         for nome, v in op:
-            c.addItem(nome, v)
+            c.addItem(T(nome), v)
         c.setCurrentIndex(next((k for k, (_, v) in enumerate(op) if v == self.cfg[chave]), 0))
-        c.currentIndexChanged.connect(lambda k: self.leg.mudar(chave, op[k][1]))
+        c.currentIndexChanged.connect(lambda k: (self.leg.mudar(chave, op[k][1]), self.refazer() if refaz else None))
         c.wheelEvent = lambda e: e.ignore()
-        f.addRow(rotulo, c)
+        f.addRow(T(rotulo), c)
 
     def marca(self, f, rotulo, chave, refaz=False):
-        c = QCheckBox(rotulo)
+        c = QCheckBox(T(rotulo))
         c.setChecked(bool(self.cfg[chave]))
         c.toggled.connect(lambda v: (self.leg.mudar(chave, v), self.refazer() if refaz else None))
         f.addRow(c)
@@ -387,7 +415,7 @@ class Configuracoes(QWidget):
         t.setFixedWidth(95)
 
         def mostrar(v):
-            t.setText(f"{v / div:g}".replace(".", ",") + sufixo)
+            t.setText(f"{v / div:g}".replace(".", "," if idioma.atual != "en" else ".") + T(sufixo))
 
         s.setRange(a, b)
         s.setValue(round(self.cfg[chave] * div))
@@ -396,7 +424,7 @@ class Configuracoes(QWidget):
         s.valueChanged.connect(lambda v: (mostrar(v), self.leg.mudar(chave, v / div if div > 1 else v)))
         h.addWidget(s)
         h.addWidget(t)
-        f.addRow(rotulo, w)
+        f.addRow(T(rotulo), w)
 
     def cor(self, f, rotulo, chave):
         """chave: opção simples ou (lista, posição)"""
@@ -406,7 +434,7 @@ class Configuracoes(QWidget):
         pinta()
 
         def escolher():
-            c = QColorDialog.getColor(QColor(ler()), self, rotulo)
+            c = QColorDialog.getColor(QColor(ler()), self, T(rotulo))
             if c.isValid():
                 if isinstance(chave, tuple):
                     cs = list(self.cfg[chave[0]])
@@ -416,18 +444,27 @@ class Configuracoes(QWidget):
                     self.leg.mudar(chave, c.name())
                 pinta()
         b.clicked.connect(lambda _=False: escolher())
-        f.addRow(rotulo, b)
+        f.addRow(T(rotulo), b)
 
     def texto(self, f, rotulo, chave, dica):
-        t = QPlainTextEdit(self.cfg[chave])
-        t.setPlaceholderText(dica)
-        t.textChanged.connect(lambda: self.leg.mudar(chave, t.toPlainText()))
-        f.addRow(rotulo, t)
+        """chave: opção simples ou (dicionário, item)"""
+        duplo = isinstance(chave, tuple)
+        t = QPlainTextEdit(self.cfg[chave[0]].get(chave[1], "") if duplo else self.cfg[chave])
+        t.setPlaceholderText(T(dica))
+        t.setFixedHeight(80)
+
+        def mudou():
+            if duplo:
+                self.leg.mudar(chave[0], {**self.cfg[chave[0]], chave[1]: t.toPlainText()})
+            else:
+                self.leg.mudar(chave, t.toPlainText())
+        t.textChanged.connect(mudou)
+        f.addRow(T(rotulo), t)
 
     def botao(self, f, rotulo, acao):
-        b = QPushButton(rotulo)
+        b = QPushButton(T(rotulo))
         b.clicked.connect(lambda _=False: acao())
         f.addRow(b)
 
     def nota(self, f, txt):
-        f.addRow(QLabel(txt, wordWrap=True))
+        f.addRow(QLabel(T(txt), wordWrap=True))
