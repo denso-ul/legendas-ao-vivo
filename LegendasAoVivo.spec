@@ -1,10 +1,10 @@
-# Gera dist/LegendasAoVivo.exe:  pyinstaller LegendasAoVivo.spec
+# Builds dist/LegendasAoVivo.exe:  pyinstaller LegendasAoVivo.spec
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dynamic_libs, copy_metadata
 from PyInstaller.utils.win32.versioninfo import (FixedFileInfo, StringFileInfo, StringStruct, StringTable,
                                                  VarFileInfo, VarStruct, VSVersionInfo)
 
-VERSAO = "1.1"
-v = tuple(int(x) for x in VERSAO.split(".")) + (0, 0)
+VERSION = "1.2"
+v = tuple(int(x) for x in VERSION.split(".")) + (0, 0)
 info = VSVersionInfo(
     ffi=FixedFileInfo(filevers=v, prodvers=v),
     kids=[StringFileInfo([StringTable("041604B0", [
@@ -12,8 +12,8 @@ info = VSVersionInfo(
         StringStruct("FileDescription", "Legendas ao Vivo"),
         StringStruct("ProductName", "Legendas ao Vivo"),
         StringStruct("OriginalFilename", "LegendasAoVivo.exe"),
-        StringStruct("FileVersion", VERSAO),
-        StringStruct("ProductVersion", VERSAO),
+        StringStruct("FileVersion", VERSION),
+        StringStruct("ProductVersion", VERSION),
     ])]), VarFileInfo([VarStruct("Translation", [0x0416, 1200])])])
 
 sd, sb, sh = collect_all("sherpa_onnx")
@@ -25,9 +25,9 @@ a = Analysis(
     excludes=["tkinter", "torch", "transformers", "hf_xet", "PySide6.QtQml", "PySide6.QtQuick", "nvidia",
               "IPython", "matplotlib", "pytest"],
 )
-# as bibliotecas da NVIDIA são grandes demais; o app baixa no primeiro uso
+# the NVIDIA libraries are too large; the app downloads them on first run
 a.binaries = [b for b in a.binaries if not b[0].lower().startswith(("cublas", "cublaslt", "nvrtc", "nvblas"))
               and "nvidia" not in b[0].lower()]
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, a.binaries, a.datas, name="LegendasAoVivo", console=False, upx=False, icon="icone.ico",
+exe = EXE(pyz, a.scripts, a.binaries, a.datas, name="LegendasAoVivo", console=False, upx=False, icon="icon.ico",
           version=info)

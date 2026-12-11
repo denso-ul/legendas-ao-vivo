@@ -4,7 +4,7 @@
 
 Legendas traduzidas em tempo real por cima da tela, para **qualquer som que toque no seu PC**: YouTube, outros sites, players e chamadas, mesmo quando o vídeo não tem legenda.
 
-![Estilos de legenda](imagens/estilos.png)
+![Estilos de legenda](images/styles.png)
 
 ## O que faz
 
@@ -45,7 +45,7 @@ O Windows pode avisar que o programa é desconhecido, porque o arquivo não tem 
 
 Minimizar ou fechar a janela manda o app para a bandeja. Para encerrar, use **Sair**.
 
-![Configurações](imagens/configuracoes.png)
+![Configurações](images/settings.pt.png)
 
 ## Limites
 

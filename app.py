@@ -1,85 +1,86 @@
-"""Legendas ao Vivo: legenda traduzida por cima da tela."""
+"""Live Subtitles: translated subtitles on top of the screen."""
 import ctypes, ctypes.wintypes, json, os, sys, time
-from caminhos import BASE
-if sys.stdout is None or os.path.basename(sys.executable).lower().startswith("pythonw"):  # sem console
-    os.makedirs(BASE, exist_ok=True)
-    sys.stdout = sys.stderr = open(os.path.join(BASE, "log.txt"), "w", encoding="utf-8", buffering=1)
-import idioma
-import motor
-from idioma import T
-import preparar
-import tradutores
-from motor import IDIOMAS, Motor
-from configuracoes import ESTILOS, Configuracoes
+from paths import DATA_DIR
+if sys.stdout is None or os.path.basename(sys.executable).lower().startswith("pythonw"):  # no console
+    os.makedirs(DATA_DIR, exist_ok=True)
+    sys.stdout = sys.stderr = open(os.path.join(DATA_DIR, "log.txt"), "w", encoding="utf-8", buffering=1)
+import engine
+import i18n
+import migrate
+from i18n import T
+import setup_models
+import translators
+from engine import LANGUAGES, Engine
+from settings import STYLES, SettingsWindow
 from PySide6.QtCore import QAbstractNativeEventFilter, QLockFile, QObject, QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QCursor, QFont, QIcon, QPainter, QPen, QPixmap,
                            QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QSystemTrayIcon, QWidget
 
-VERSAO = "1.1"
-ARQ = os.path.join(BASE, "config.json")
-PADRAO = {**motor.PADRAO,
-          # lugar e tamanho
-          "lugar": "baixo-centro", "pos": None, "tela": "", "margem": 60, "largura": 60, "fonte": 26, "frases": 1,
-          "folga": 12, "travar": False, "atravessar": False,
-          # letra
-          "familia": "Segoe UI", "negrito": True, "italico": False, "alinhar": "centro", "maiusculas": False,
-          "entrelinha": 110, "cor": "#ffffff", "contorno": 0, "cor_contorno": "#000000", "sombra": True,
-          # fundo
-          "fundo": "caixa", "cor_fundo": "#0a0c12", "opacidade": 80, "cantos": 12, "borda": 0, "cor_borda": "#2563eb",
-          # geral
-          "interface": None, "some": 8, "salvar": False, "atalhos": True, "na_bandeja": False, "avisado": False, "meus_estilos": {},
-          "cores_vozes": ["#ffffff", "#ffd84d", "#5ad1ff", "#7dff8a", "#ff8fc7", "#ffa95c", "#c3a6ff", "#ff7b7b"]}
-VK = {1: (0x4C, "ocultar"), 2: (0x50, "pausar"), 3: (0x26, "maior"), 4: (0x28, "menor"),
-      5: (0x54, "idioma")}  # L, P, seta cima, seta baixo, T
-EXEMPLO = [("Esta é uma legenda de exemplo.", 0), ("E esta é a fala de outra pessoa.", 1)]
+VERSION = "1.2"
+CONFIG_FILE = os.path.join(DATA_DIR, "config.json")
+DEFAULTS = {**engine.DEFAULTS,
+          # position and size
+          "position": "bottom-center", "pos": None, "monitor": "", "margin": 60, "width": 60, "font_size": 26, "previous_lines": 1,
+          "padding": 12, "locked": False, "click_through": False,
+          # text
+          "font_family": "Segoe UI", "bold": True, "italic": False, "align": "center", "uppercase": False,
+          "line_height": 110, "color": "#ffffff", "outline": 0, "outline_color": "#000000", "shadow": True,
+          # background
+          "background": "box", "background_color": "#0a0c12", "opacity": 80, "corners": 12, "border": 0, "border_color": "#2563eb",
+          # general
+          "interface": None, "hide_after": 8, "save_text": False, "hotkeys": True, "start_in_tray": False, "tray_hint_shown": False, "my_styles": {},
+          "voice_colors": ["#ffffff", "#ffd84d", "#5ad1ff", "#7dff8a", "#ff8fc7", "#ffa95c", "#c3a6ff", "#ff7b7b"]}
+HOTKEYS = {1: (0x4C, "hide"), 2: (0x50, "pause"), 3: (0x26, "bigger"), 4: (0x28, "smaller"),
+      5: (0x54, "language")}  # L, P, arrow up, arrow down, T
+SAMPLE = [("This is a sample subtitle.", 0), ("And this is someone else speaking.", 1)]
 
 
-def ler_config():
-    cfg, lido = json.loads(json.dumps(PADRAO)), {}
+def load_config():
+    cfg, saved = json.loads(json.dumps(DEFAULTS)), {}
     try:
-        with open(ARQ, encoding="utf-8") as f:
-            lido = {k: v for k, v in json.load(f).items() if k in PADRAO}
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            saved = {k: v for k, v in migrate.upgrade(json.load(f)).items() if k in DEFAULTS}
     except (OSError, ValueError, AttributeError):
         pass
-    cfg.update(lido)
-    if not isinstance(cfg["trocas"], dict):  # versão 1.0 guardava só as do português
-        cfg["trocas"] = {"pt": str(cfg["trocas"])}
-    cfg["interface"] = idioma.definir(cfg["interface"])
-    if "destino" not in lido:
-        cfg["destino"] = cfg["interface"]  # primeira vez: legenda no idioma do Windows
-    cfg["pausado"] = False
+    cfg.update(saved)
+    if not isinstance(cfg["fixes"], dict):  # version 1.0 only stored the Portuguese ones
+        cfg["fixes"] = {"pt": str(cfg["fixes"])}
+    cfg["interface"] = i18n.set_language(cfg["interface"])
+    if "target" not in saved:
+        cfg["target"] = cfg["interface"]  # first run: subtitles in the Windows language
+    cfg["paused"] = False
     return cfg
 
 
-class Ponte(QObject):
-    evento = Signal(dict)
+class Bridge(QObject):
+    engine_event = Signal(dict)
 
 
-class Atalhos(QAbstractNativeEventFilter):
-    """Ctrl+Alt+tecla em qualquer programa."""
+class Hotkeys(QAbstractNativeEventFilter):
+    """Ctrl+Alt+key from any program."""
 
-    def __init__(self, acao):
+    def __init__(self, action):
         super().__init__()
-        self.acao, self.u = acao, ctypes.windll.user32
+        self.action, self.u = action, ctypes.windll.user32
         QApplication.instance().installNativeEventFilter(self)
 
-    def ligar(self, sim):
-        for i, (vk, _) in VK.items():
+    def enable(self, sim):
+        for i, (vk, _) in HOTKEYS.items():
             self.u.UnregisterHotKey(None, i)
             if sim:
                 self.u.RegisterHotKey(None, i, 0x1 | 0x2, vk)
 
-    def nativeEventFilter(self, tipo, msg):
-        if tipo == b"windows_dispatcher_MSG":
+    def nativeEventFilter(self, kind, msg):
+        if kind == b"windows_dispatcher_MSG":
             m = ctypes.wintypes.MSG.from_address(int(msg))
-            if m.message == 0x0312 and m.wParam in VK:
-                self.acao(VK[m.wParam][1])
+            if m.message == 0x0312 and m.wParam in HOTKEYS:
+                self.action(HOTKEYS[m.wParam][1])
         return False, 0
 
 
-def icone():
+def make_icon():
     pm = QPixmap(64, 64)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -95,420 +96,420 @@ def icone():
     return QIcon(pm)
 
 
-class Legenda(QWidget):
+class SubtitleWindow(QWidget):
     def __init__(self):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setMouseTracking(True)
-        self.cfg = ler_config()
-        self.historia, self.atual, self.voz = [], "", None  # historia: [id, texto, voz]
-        self.arrasto = self.puxando = self.arq_txt = self.janela = self.texto = None
-        self.moveu = False
-        self.menu = self._menu()
-        self.bandeja = QSystemTrayIcon(icone(), self)
-        self.bandeja.setToolTip(f"{T('Legendas ao Vivo')} {VERSAO}")
-        self.bandeja.setContextMenu(self.menu)
-        self.bandeja.activated.connect(lambda r: self.alternar_janela() if r == QSystemTrayIcon.Trigger else None)
-        self.bandeja.show()
-        self.some = QTimer(self, singleShot=True)
-        self.some.timeout.connect(self.limpar)
-        self.setWindowFlag(Qt.WindowTransparentForInput, self.cfg["atravessar"])
-        self.atalhos = Atalhos(self.atalho)
-        self.atalhos.ligar(self.cfg["atalhos"])
-        for sinal in (QApplication.instance().screenAdded, QApplication.instance().screenRemoved):
-            sinal.connect(lambda *_: QTimer.singleShot(500, self.desenhar))
-        self.mostrar(T("Iniciando…"))
+        self.cfg = load_config()
+        self.history, self.current, self.voice = [], "", None  # history: [id, text, voice]
+        self.drag_offset = self.resizing = self.text_file = self.settings_window = self.text = None
+        self.moved = False
+        self.menu = self._build_menu()
+        self.tray = QSystemTrayIcon(make_icon(), self)
+        self.tray.setToolTip(f"{T("Live Subtitles")} {VERSION}")
+        self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(lambda r: self.toggle_window() if r == QSystemTrayIcon.Trigger else None)
+        self.tray.show()
+        self.hide_timer = QTimer(self, singleShot=True)
+        self.hide_timer.timeout.connect(self.clear_text)
+        self.setWindowFlag(Qt.WindowTransparentForInput, self.cfg["click_through"])
+        self.hotkeys = Hotkeys(self.on_hotkey)
+        self.hotkeys.enable(self.cfg["hotkeys"])
+        for signal in (QApplication.instance().screenAdded, QApplication.instance().screenRemoved):
+            signal.connect(lambda *_: QTimer.singleShot(500, self.redraw))
+        self.display(T("Starting…"))
         self.show()
-        self.ponte = Ponte()
-        self.ponte.evento.connect(self.receber)
-        self.motor = Motor(self.ponte.evento.emit, self.cfg, sys.argv[1] if len(sys.argv) > 1 else None)
-        self.motor.iniciar()
+        self.bridge = Bridge()
+        self.bridge.engine_event.connect(self.on_event)
+        self.engine = Engine(self.bridge.engine_event.emit, self.cfg, sys.argv[1] if len(sys.argv) > 1 else None)
+        self.engine.start()
 
-    # ------------------------------------------------------------ menu e ações
-    def _menu(self):
+    # ------------------------------------------------------------ menu and actions
+    def _build_menu(self):
         m = QMenu()
-        a = m.addAction(T("Abrir o app"), self.abrir_config)
+        a = m.addAction(T("Open the app"), self.open_settings)
         m.setDefaultAction(a)
-        a = QAction(T("Mostrar legendas"), m, checkable=True)
+        a = QAction(T("Show subtitles"), m, checkable=True)
         m.aboutToShow.connect(lambda a=a: a.setChecked(self.isVisible()))
         a.triggered.connect(lambda v: self.setVisible(v))
         m.addAction(a)
-        self.a_pausa = QAction(T("Pausar legendas"), m, checkable=True, checked=self.cfg["pausado"])
-        self.a_pausa.toggled.connect(lambda v: self.mudar("pausado", v))
-        m.addAction(self.a_pausa)
+        self.pause_action = QAction(T("Pause subtitles"), m, checkable=True, checked=self.cfg["paused"])
+        self.pause_action.toggled.connect(lambda v: self.set_option("paused", v))
+        m.addAction(self.pause_action)
         m.addSeparator()
-        sub = m.addMenu(T("Estilo"))
-        sub.aboutToShow.connect(lambda: self._menu_estilos(sub))
-        for titulo, chave, op in (
-            ("Lugar na tela", "lugar", [("Em cima", "cima-centro"), ("No meio", "meio-centro"), ("Embaixo", "baixo-centro")]),
-            ("Tamanho da letra", "fonte", [("Pequena", 20), ("Média", 26), ("Grande", 36), ("Enorme", 50)]),
-            ("Idioma do vídeo", "origem", [("Detectar automaticamente", None)] + [(n, k) for k, (n, _) in IDIOMAS.items()]),
-            ("Traduzir para", "destino", [(n, k) for k, (n, _) in IDIOMAS.items()]),
-            ("Traduzir com", "tradutor", [(x["nome"], k) for k, x in tradutores.SERVICOS.items()]),
+        sub = m.addMenu(T("Style"))
+        sub.aboutToShow.connect(lambda: self._fill_styles_menu(sub))
+        for heading, key, op in (
+            ("Position on screen", "position", [("Top", "top-center"), ("Middle", "middle-center"), ("Bottom", "bottom-center")]),
+            ("Text size", "font_size", [("Small", 20), ("Medium", 26), ("Large", 36), ("Huge", 50)]),
+            ("Video language", "source", [("Detect automatically", None)] + [(n, k) for k, (n, _) in LANGUAGES.items()]),
+            ("Translate to", "target", [(n, k) for k, (n, _) in LANGUAGES.items()]),
+            ("Translate with", "translator", [(x["name"], k) for k, x in translators.SERVICES.items()]),
         ):
-            sub2, g = m.addMenu(T(titulo)), QActionGroup(m)
+            sub2, g = m.addMenu(T(heading)), QActionGroup(m)
             g.setExclusionPolicy(QActionGroup.ExclusionPolicy.ExclusiveOptional)
-            for nome, v in op:
-                a = QAction(T(nome), g, checkable=True)
-                a.triggered.connect(lambda _=False, c=chave, v=v: self.mudar_pelo_menu(c, v))
+            for name, v in op:
+                a = QAction(T(name), g, checkable=True)
+                a.triggered.connect(lambda _=False, c=key, v=v: self.set_from_menu(c, v))
                 sub2.addAction(a)
-                sub2.aboutToShow.connect(lambda a=a, c=chave, v=v: a.setChecked(self.cfg[c] == v))
-        m.addAction(T("Esquecer as vozes (vídeo novo)"), self.zerar_vozes)
+                sub2.aboutToShow.connect(lambda a=a, c=key, v=v: a.setChecked(self.cfg[c] == v))
+        m.addAction(T("Forget voices (new video)"), self.forget_voices)
         m.addSeparator()
-        m.addAction(T("Sair"), self.sair)
+        m.addAction(T("Quit"), self.quit_app)
         return m
 
-    def _menu_estilos(self, sub):
+    def _fill_styles_menu(self, sub):
         sub.clear()
-        for nome, est in {**ESTILOS, **self.cfg["meus_estilos"]}.items():
-            sub.addAction(T(nome), lambda e=est: self.aplicar_estilo(e))
+        for name, style in {**STYLES, **self.cfg["my_styles"]}.items():
+            sub.addAction(T(name), lambda e=style: self.apply_style(e))
 
-    def aplicar_estilo(self, est):
-        cores = list(self.cfg["cores_vozes"])
-        cores[0] = est.get("cor", cores[0])  # a primeira voz acompanha a cor do estilo
-        self.mudar_varios({**{k: v for k, v in est.items() if k in PADRAO}, "cores_vozes": est.get("cores_vozes", cores)})
+    def apply_style(self, style):
+        colors = list(self.cfg["voice_colors"])
+        colors[0] = style.get("color", colors[0])  # the first voice follows the style color
+        self.set_options({**{k: v for k, v in style.items() if k in DEFAULTS}, "voice_colors": style.get("voice_colors", colors)})
 
-    def trocar_interface(self, codigo):
-        novos = {"interface": codigo}
-        if self.cfg["destino"] == self.cfg["interface"]:
-            novos["destino"] = codigo  # a legenda acompanha o idioma do app
-        idioma.definir(codigo)
-        self.mudar_varios(novos)
-        velho, self.menu = self.menu, self._menu()
-        self.bandeja.setContextMenu(self.menu)
-        self.bandeja.setToolTip(f"{T('Legendas ao Vivo')} {VERSAO}")
-        velho.deleteLater()
+    def set_interface(self, code):
+        changes = {"interface": code}
+        if self.cfg["target"] == self.cfg["interface"]:
+            changes["target"] = code  # subtitles follow the app language
+        i18n.set_language(code)
+        self.set_options(changes)
+        old, self.menu = self.menu, self._build_menu()
+        self.tray.setContextMenu(self.menu)
+        self.tray.setToolTip(f"{T("Live Subtitles")} {VERSION}")
+        old.deleteLater()
 
-    def trocar_destino(self):
-        ordem = ["pt", "en", "es"]
-        d = self.cfg["destino"]
-        novo = ordem[(ordem.index(d) + 1) % 3] if d in ordem else self.cfg["interface"]
-        self.mudar("destino", novo)
-        self.mostrar(T("Traduzindo para: {}").format(T(IDIOMAS[novo][0])))
+    def cycle_target(self):
+        order = ["pt", "en", "es"]
+        d = self.cfg["target"]
+        fresh = order[(order.index(d) + 1) % 3] if d in order else self.cfg["interface"]
+        self.set_option("target", fresh)
+        self.display(T("Translating to: {}").format(T(LANGUAGES[fresh][0])))
 
-    def alternar(self):
+    def toggle_subtitles(self):
         self.setVisible(not self.isVisible())
 
-    def atalho(self, qual):
-        if qual == "ocultar":
-            self.alternar()
-        elif qual == "pausar":
-            self.a_pausa.toggle()
-        elif qual == "idioma":
-            self.trocar_destino()
+    def on_hotkey(self, which):
+        if which == "hide":
+            self.toggle_subtitles()
+        elif which == "pause":
+            self.pause_action.toggle()
+        elif which == "language":
+            self.cycle_target()
         else:
-            self.mudar("fonte", min(90, max(12, self.cfg["fonte"] + (2 if qual == "maior" else -2))))
+            self.set_option("font_size", min(90, max(12, self.cfg["font_size"] + (2 if which == "bigger" else -2))))
 
-    def mudar_pelo_menu(self, chave, v):
-        self.mudar(chave, v)
-        if self.janela and self.janela.isVisible():
-            self.janela.montar()
+    def set_from_menu(self, key, v):
+        self.set_option(key, v)
+        if self.settings_window and self.settings_window.isVisible():
+            self.settings_window.build()
 
-    def alternar_janela(self):
-        if self.janela and self.janela.isVisible():
-            self.janela.para_bandeja()
+    def toggle_window(self):
+        if self.settings_window and self.settings_window.isVisible():
+            self.settings_window.to_tray()
         else:
-            self.abrir_config()
+            self.open_settings()
 
-    def abrir_config(self):
-        if not self.janela:
-            self.janela = Configuracoes(self)
-        self.janela.montar()
-        self.janela.showNormal()
-        self.janela.raise_()
-        self.janela.activateWindow()
-        self.desenhar()
+    def open_settings(self):
+        if not self.settings_window:
+            self.settings_window = SettingsWindow(self)
+        self.settings_window.build()
+        self.settings_window.showNormal()
+        self.settings_window.raise_()
+        self.settings_window.activateWindow()
+        self.redraw()
 
-    def mudar(self, chave, v):
-        self.mudar_varios({chave: v})
+    def set_option(self, key, v):
+        self.set_options({key: v})
 
-    def mudar_varios(self, novos):
-        self.cfg.update(novos)  # o motor lê o mesmo dicionário
-        self.gravar()
-        if {"tradutor", "modelos", "urls"} & novos.keys():
-            self.religar_tradutor()
-        if "atravessar" in novos:
-            self.aplicar_atravessar()
-        if "atalhos" in novos:
-            self.atalhos.ligar(novos["atalhos"])
-        if "pausado" in novos:
-            self.mostrar(T("Legendas pausadas" if novos["pausado"] else "Ouvindo…"))
-        self.desenhar()
+    def set_options(self, changes):
+        self.cfg.update(changes)  # the engine reads this same dictionary
+        self.store()
+        if {"translator", "models", "urls"} & changes.keys():
+            self.reset_translator()
+        if "click_through" in changes:
+            self.apply_click_through()
+        if "hotkeys" in changes:
+            self.hotkeys.enable(changes["hotkeys"])
+        if "paused" in changes:
+            self.display(T("Subtitles paused" if changes["paused"] else "Listening…"))
+        self.redraw()
 
-    def religar_tradutor(self):
-        if getattr(self.motor, "revisor", None):
-            self.motor.revisor.zerar()
+    def reset_translator(self):
+        if getattr(self.engine, "reviser", None):
+            self.engine.reviser.reset()
 
-    def zerar_vozes(self):
-        if getattr(self.motor, "vozes", None):
-            self.motor.vozes.zerar()
+    def forget_voices(self):
+        if getattr(self.engine, "voices", None):
+            self.engine.voices.reset()
 
-    def restaurar(self):
-        novos = json.loads(json.dumps(PADRAO))
-        for k in ("modelos", "urls", "meus_estilos"):  # não perde o que a pessoa criou
-            novos[k] = self.cfg[k]
-        novos["interface"] = novos["destino"] = self.cfg["interface"]
-        self.a_pausa.setChecked(False)
-        self.mudar_varios(novos)
-        self.limpar()
+    def restore_defaults(self):
+        changes = json.loads(json.dumps(DEFAULTS))
+        for k in ("models", "urls", "my_styles"):  # keep what the user created
+            changes[k] = self.cfg[k]
+        changes["interface"] = changes["target"] = self.cfg["interface"]
+        self.pause_action.setChecked(False)
+        self.set_options(changes)
+        self.clear_text()
 
-    def aplicar_atravessar(self):
-        if bool(self.windowFlags() & Qt.WindowTransparentForInput) != self.cfg["atravessar"]:
-            vis = self.isVisible()
-            self.setWindowFlag(Qt.WindowTransparentForInput, self.cfg["atravessar"])
-            self.setVisible(vis)
+    def apply_click_through(self):
+        if bool(self.windowFlags() & Qt.WindowTransparentForInput) != self.cfg["click_through"]:
+            was_visible = self.isVisible()
+            self.setWindowFlag(Qt.WindowTransparentForInput, self.cfg["click_through"])
+            self.setVisible(was_visible)
 
-    def gravar(self):
-        os.makedirs(os.path.dirname(ARQ), exist_ok=True)
-        with open(ARQ + ".novo", "w", encoding="utf-8") as f:
+    def store(self):
+        os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
+        with open(CONFIG_FILE + ".new", "w", encoding="utf-8") as f:
             json.dump(self.cfg, f, ensure_ascii=False, indent=1)
-        os.replace(ARQ + ".novo", ARQ)
+        os.replace(CONFIG_FILE + ".new", CONFIG_FILE)
 
-    # ------------------------------------------------------------ o que chega do motor
-    def receber(self, e):
-        tipo = e["tipo"]
-        if tipo in ("status", "erro"):
-            self.mostrar(("⚠ " if tipo == "erro" else "") + e["texto"])
-        elif tipo == "aviso":  # não apaga a legenda
-            self.bandeja.showMessage("Legendas ao Vivo", e["texto"], QSystemTrayIcon.Warning, 6000)
-        elif tipo == "revisao":  # tradução online no lugar da local
-            for h in self.historia:
+    # ------------------------------------------------------------ engine events
+    def on_event(self, e):
+        kind = e["kind"]
+        if kind in ("status", "error"):
+            self.display(("⚠ " if kind == "error" else "") + e["text"])
+        elif kind == "notice":  # doesn't clear the subtitle
+            self.tray.showMessage("Live Subtitles", e["text"], QSystemTrayIcon.Warning, 6000)
+        elif kind == "revision":  # online translation replaces the local one
+            for h in self.history:
                 if h[0] == e["id"]:
-                    h[1] = e["texto"]
-                    self.desenhar()
-                    self.contar()
-            if self.cfg["salvar"]:
-                self.salvar(e)
-        elif tipo == "parcial":
-            self.atual, self.voz = e["texto"], e["voz"]
-            self.desenhar()
-            self.contar()
-        elif tipo == "final":
-            self.historia = (self.historia + [[e["id"], e["texto"], e["voz"]]])[-6:]
-            self.atual = ""
-            self.desenhar()
-            self.contar()
-            if self.cfg["salvar"] and not e["provisorio"]:
-                self.salvar(e)
+                    h[1] = e["text"]
+                    self.redraw()
+                    self.restart_timer()
+            if self.cfg["save_text"]:
+                self.save_line(e)
+        elif kind == "partial":
+            self.current, self.voice = e["text"], e["voice"]
+            self.redraw()
+            self.restart_timer()
+        elif kind == "final":
+            self.history = (self.history + [[e["id"], e["text"], e["voice"]]])[-6:]
+            self.current = ""
+            self.redraw()
+            self.restart_timer()
+            if self.cfg["save_text"] and not e["provisional"]:
+                self.save_line(e)
 
-    def salvar(self, e):
-        if not self.arq_txt:
-            pasta = os.path.join(BASE, "traducoes")
-            os.makedirs(pasta, exist_ok=True)
-            self.arq_txt = os.path.join(pasta, time.strftime("%Y-%m-%d_%Hh%M.txt"))
-        voz = "" if e["voz"] is None else T("Voz {}: ").format(e["voz"] + 1)
-        with open(self.arq_txt, "a", encoding="utf-8") as f:
-            f.write(f"[{time.strftime('%H:%M:%S')}] {voz}{e['texto']}\n")
+    def save_line(self, e):
+        if not self.text_file:
+            folder = os.path.join(DATA_DIR, "translations")
+            os.makedirs(folder, exist_ok=True)
+            self.text_file = os.path.join(folder, time.strftime("%Y-%m-%d_%Hh%M.txt"))
+        voice = "" if e["voice"] is None else T("Voice {}: ").format(e["voice"] + 1)
+        with open(self.text_file, "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%H:%M:%S')}] {voice}{e["text"]}\n")
 
-    def contar(self):
-        self.some.start(int(self.cfg["some"] * 1000))
+    def restart_timer(self):
+        self.hide_timer.start(int(self.cfg["hide_after"] * 1000))
 
-    def mostrar(self, txt):
-        self.historia, self.atual, self.voz = [], txt, None
-        self.desenhar()
-        self.contar()
+    def display(self, txt):
+        self.history, self.current, self.voice = [], txt, None
+        self.redraw()
+        self.restart_timer()
 
-    def limpar(self):
-        self.historia, self.atual = [], ""
-        self.desenhar()
+    def clear_text(self):
+        self.history, self.current = [], ""
+        self.redraw()
 
-    # ------------------------------------------------------------ aparência
-    def cor_voz(self, v):
-        cs = self.cfg["cores_vozes"]
-        return self.cfg["cor"] if v is None or not self.cfg["vozes"] else cs[v % len(cs)]
+    # ------------------------------------------------------------ appearance
+    def voice_color(self, v):
+        cs = self.cfg["voice_colors"]
+        return self.cfg["color"] if v is None or not self.cfg["voices"] else cs[v % len(cs)]
 
-    def linhas(self):
-        n = int(self.cfg["frases"])
-        if not self.atual:
+    def lines(self):
+        n = int(self.cfg["previous_lines"])
+        if not self.current:
             n = max(n, 1)
-        antigas = self.historia[-n:] if n else []
-        ls = [(t[-220:], v) for _, t, v in antigas] + ([(self.atual, self.voz)] if self.atual else [])
-        if not ls and self.janela and self.janela.isVisible():
-            ls = [(T(t), v) for t, v in EXEMPLO]
-        return [(t.upper() if self.cfg["maiusculas"] else t, v) for t, v in ls if t]
+        older = self.history[-n:] if n else []
+        ls = [(t[-220:], v) for _, t, v in older] + ([(self.current, self.voice)] if self.current else [])
+        if not ls and self.settings_window and self.settings_window.isVisible():
+            ls = [(T(t), v) for t, v in SAMPLE]
+        return [(t.upper() if self.cfg["uppercase"] else t, v) for t, v in ls if t]
 
-    def _documento(self, ls, larg, cor=None, contorno=0):
-        """Texto pronto para pintar. cor: força uma cor só (sombra e contorno)."""
+    def _document(self, ls, width_px, color=None, outline=0):
+        """Text ready to paint. color: forces a single color (shadow and outline)."""
         c = self.cfg
         d = QTextDocument()
         d.setDocumentMargin(0)
-        fonte = QFont(c["familia"])
-        fonte.setPixelSize(int(c["fonte"]))
-        fonte.setWeight(QFont.DemiBold if c["negrito"] else QFont.Normal)
-        fonte.setItalic(c["italico"])
-        d.setDefaultFont(fonte)
+        font = QFont(c["font_family"])
+        font.setPixelSize(int(c["font_size"]))
+        font.setWeight(QFont.DemiBold if c["bold"] else QFont.Normal)
+        font.setItalic(c["italic"])
+        d.setDefaultFont(font)
         b = QTextBlockFormat()
-        b.setAlignment({"esquerda": Qt.AlignLeft, "direita": Qt.AlignRight}.get(c["alinhar"], Qt.AlignHCenter))
-        b.setLineHeight(float(c["entrelinha"]), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+        b.setAlignment({"left": Qt.AlignLeft, "right": Qt.AlignRight}.get(c["align"], Qt.AlignHCenter))
+        b.setLineHeight(float(c["line_height"]), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
         cur = QTextCursor(d)
         for i, (t, v) in enumerate(ls):
             f = QTextCharFormat()
-            f.setForeground(QColor(cor or self.cor_voz(v)))
-            if contorno:
-                f.setTextOutline(QPen(QColor(cor), contorno * 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            f.setForeground(QColor(color or self.voice_color(v)))
+            if outline:
+                f.setTextOutline(QPen(QColor(color), outline * 2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             if i:
                 cur.insertBlock()
             cur.setBlockFormat(b)
             cur.insertText(t, f)
-        d.setTextWidth(larg)
+        d.setTextWidth(width_px)
         return d
 
-    def desenhar(self):
-        c, ls = self.cfg, self.linhas()
-        fg = int(c["folga"])
-        self.setFixedWidth(max(200, int(self.area().width() * c["largura"] / 100)))
-        larg = self.width() - fg * 4
+    def redraw(self):
+        c, ls = self.cfg, self.lines()
+        pad = int(c["padding"])
+        self.setFixedWidth(max(200, int(self.area().width() * c["width"] / 100)))
+        width_px = self.width() - pad * 4
         if ls:
-            self.texto = self._documento(ls, larg)
-            while len(ls) > 1 and self.texto.size().height() + fg * 2 > self.area().height():
-                ls = ls[1:]  # não cabe na tela: sai a frase mais antiga
-                self.texto = self._documento(ls, larg)
-            justa = min(larg, int(self.texto.idealWidth()) + 1) + fg * 4
-            self.camadas = []  # pintadas antes do texto: (documento, dx, dy)
-            if c["sombra"]:
-                s = max(1, c["fonte"] / 16)
-                doc = self._documento(ls, larg, "#000000", 1)
-                self.camadas.append((doc, s, s))
-            if c["contorno"]:
-                self.camadas.append((self._documento(ls, larg, c["cor_contorno"], c["contorno"]), 0, 0))
-            alt = int(self.texto.size().height()) + fg * 2
-            x = {"esquerda": 0, "direita": self.width() - justa}.get(c["alinhar"], (self.width() - justa) // 2)
-            self.caixa = QRectF(x, 0, justa, alt) if c["fundo"] == "justo" else QRectF(0, 0, self.width(), alt)
+            self.text = self._document(ls, width_px)
+            while len(ls) > 1 and self.text.size().height() + pad * 2 > self.area().height():
+                ls = ls[1:]  # doesn't fit the screen: drop the oldest sentence
+                self.text = self._document(ls, width_px)
+            fit_width = min(width_px, int(self.text.idealWidth()) + 1) + pad * 4
+            self.layers = []  # painted before the text: (document, dx, dy)
+            if c["shadow"]:
+                s = max(1, c["font_size"] / 16)
+                doc = self._document(ls, width_px, "#000000", 1)
+                self.layers.append((doc, s, s))
+            if c["outline"]:
+                self.layers.append((self._document(ls, width_px, c["outline_color"], c["outline"]), 0, 0))
+            height_px = int(self.text.size().height()) + pad * 2
+            x = {"left": 0, "right": self.width() - fit_width}.get(c["align"], (self.width() - fit_width) // 2)
+            self.box_rect = QRectF(x, 0, fit_width, height_px) if c["background"] == "fit" else QRectF(0, 0, self.width(), height_px)
         else:
-            self.texto, alt = None, 20
-        self.setFixedHeight(max(20, alt))
-        if self.arrasto is None:
-            self.posicionar()
+            self.text, height_px = None, 20
+        self.setFixedHeight(max(20, height_px))
+        if self.drag_offset is None:
+            self.reposition()
         self.update()
 
     def paintEvent(self, _):
-        if not self.texto:
+        if not self.text:
             return
         c, p = self.cfg, QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        # fundo quase invisível: mantém o mouse funcionando na legenda inteira
+        # almost invisible background: keeps the mouse working over the whole subtitle
         p.fillRect(self.rect(), QColor(0, 0, 0, 1))
-        if c["fundo"] != "nenhum":
-            cor = QColor(c["cor_fundo"])
-            cor.setAlpha(int(255 * c["opacidade"] / 100))
-            p.setBrush(cor)
-            b = c["borda"]
-            p.setPen(QPen(QColor(c["cor_borda"]), b) if b else Qt.NoPen)
-            p.drawRoundedRect(self.caixa.adjusted(b / 2, b / 2, -b / 2, -b / 2), c["cantos"], c["cantos"])
-        fg = int(c["folga"])
-        for doc, dx, dy in self.camadas + [(self.texto, 0, 0)]:
+        if c["background"] != "none":
+            color = QColor(c["background_color"])
+            color.setAlpha(int(255 * c["opacity"] / 100))
+            p.setBrush(color)
+            b = c["border"]
+            p.setPen(QPen(QColor(c["border_color"]), b) if b else Qt.NoPen)
+            p.drawRoundedRect(self.box_rect.adjusted(b / 2, b / 2, -b / 2, -b / 2), c["corners"], c["corners"])
+        pad = int(c["padding"])
+        for doc, dx, dy in self.layers + [(self.text, 0, 0)]:
             p.save()
-            p.translate(fg * 2 + dx, fg + dy)
+            p.translate(pad * 2 + dx, pad + dy)
             doc.drawContents(p)
             p.restore()
 
-    # ------------------------------------------------------------ lugar na tela
-    def _pos_livre(self):
-        """Monitor onde a legenda foi largada, se ainda existir."""
-        if self.cfg["lugar"] == "livre" and self.cfg["pos"]:
+    # ------------------------------------------------------------ position on screen
+    def _free_screen(self):
+        """Monitor where the subtitle was dropped, if it still exists."""
+        if self.cfg["position"] == "free" and self.cfg["pos"]:
             return QApplication.screenAt(QPoint(*self.cfg["pos"]) - QPoint(0, 5))
 
     def area(self):
-        """Monitor escolhido, sem a barra de tarefas."""
-        t = self._pos_livre() or next((s for s in QApplication.screens() if s.name() == self.cfg["tela"]), None)
+        """Chosen monitor, without the taskbar."""
+        t = self._free_screen() or next((s for s in QApplication.screens() if s.name() == self.cfg["monitor"]), None)
         return (t or QApplication.primaryScreen()).availableGeometry()
 
-    def posicionar(self):
-        a, w, h, mg = self.area(), self.width(), self.height(), int(self.cfg["margem"])
-        if self._pos_livre():
-            x, y = self.cfg["pos"][0] - w // 2, self.cfg["pos"][1] - h  # cresce para cima
+    def reposition(self):
+        a, w, h, mg = self.area(), self.width(), self.height(), int(self.cfg["margin"])
+        if self._free_screen():
+            x, y = self.cfg["pos"][0] - w // 2, self.cfg["pos"][1] - h  # grows upwards
         else:
-            lugar = self.cfg["lugar"] if "-" in self.cfg["lugar"] else "baixo-centro"
-            vert, hor = lugar.split("-")
-            x = {"esquerda": a.left() + mg, "direita": a.right() - mg - w}.get(hor, a.center().x() - w // 2)
-            y = {"cima": a.top() + mg, "meio": a.center().y() - h // 2}.get(vert, a.bottom() - mg - h)
-        # nunca sai da tela
+            position = self.cfg["position"] if "-" in self.cfg["position"] else "bottom-center"
+            vert, horiz = position.split("-")
+            x = {"left": a.left() + mg, "right": a.right() - mg - w}.get(horiz, a.center().x() - w // 2)
+            y = {"top": a.top() + mg, "middle": a.center().y() - h // 2}.get(vert, a.bottom() - mg - h)
+        # never leaves the screen
         self.move(max(a.left(), min(x, a.right() - w + 1)), max(a.top(), min(y, a.bottom() - h + 1)))
 
     # ------------------------------------------------------------ mouse
-    def _na_borda(self, x):
+    def _on_edge(self, x):
         return x < 12 or x > self.width() - 12
 
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton and not self.cfg["travar"]:
-            self.moveu = False
-            if self._na_borda(e.position().x()):
-                self.puxando = True
+        if e.button() == Qt.LeftButton and not self.cfg["locked"]:
+            self.moved = False
+            if self._on_edge(e.position().x()):
+                self.resizing = True
             else:
-                self.arrasto = e.globalPosition().toPoint() - self.pos()
+                self.drag_offset = e.globalPosition().toPoint() - self.pos()
 
     def mouseMoveEvent(self, e):
-        if self.puxando:
-            meio = self.frameGeometry().center().x()
-            larg = 2 * abs(QCursor.pos().x() - meio) / self.area().width() * 100
-            self.cfg["largura"] = int(max(20, min(100, larg)))
-            self.desenhar()
-        elif self.arrasto is not None:
-            self.moveu = True
-            self.move(e.globalPosition().toPoint() - self.arrasto)
+        if self.resizing:
+            middle = self.frameGeometry().center().x()
+            width_px = 2 * abs(QCursor.pos().x() - middle) / self.area().width() * 100
+            self.cfg["width"] = int(max(20, min(100, width_px)))
+            self.redraw()
+        elif self.drag_offset is not None:
+            self.moved = True
+            self.move(e.globalPosition().toPoint() - self.drag_offset)
         else:
-            trava = self.cfg["travar"]
-            self.setCursor(Qt.ArrowCursor if trava else Qt.SizeHorCursor if self._na_borda(e.position().x())
+            lock = self.cfg["locked"]
+            self.setCursor(Qt.ArrowCursor if lock else Qt.SizeHorCursor if self._on_edge(e.position().x())
                            else Qt.SizeAllCursor)
 
     def mouseReleaseEvent(self, _):
-        if self.arrasto is not None and self.moveu:
+        if self.drag_offset is not None and self.moved:
             b = self.pos() + QPoint(self.width() // 2, self.height())
-            self.cfg.update(lugar="livre", pos=[b.x(), b.y()])
-        if self.puxando or self.moveu:
-            self.gravar()
-            if self.janela and self.janela.isVisible():
-                self.janela.montar()
-        self.arrasto = self.puxando = None
-        self.moveu = False
+            self.cfg.update(position="free", pos=[b.x(), b.y()])
+        if self.resizing or self.moved:
+            self.store()
+            if self.settings_window and self.settings_window.isVisible():
+                self.settings_window.build()
+        self.drag_offset = self.resizing = None
+        self.moved = False
 
     def wheelEvent(self, e):
-        if self.cfg["travar"]:
+        if self.cfg["locked"]:
             return
         d = 1 if e.angleDelta().y() + e.angleDelta().x() > 0 else -1
         if e.modifiers() & Qt.ShiftModifier:
-            self.mudar("largura", max(20, min(100, self.cfg["largura"] + 2 * d)))
+            self.set_option("width", max(20, min(100, self.cfg["width"] + 2 * d)))
         else:
-            self.mudar("fonte", max(12, min(90, self.cfg["fonte"] + d)))
+            self.set_option("font_size", max(12, min(90, self.cfg["font_size"] + d)))
 
     def mouseDoubleClickEvent(self, _):
-        self.abrir_config()
+        self.open_settings()
 
     def contextMenuEvent(self, e):
         self.menu.popup(e.globalPos())
 
-    def sair(self):
-        self.bandeja.hide()
-        self.motor.parar.set()
+    def quit_app(self):
+        self.tray.hide()
+        self.engine.stop.set()
         os._exit(0)
 
 
-def principal():
+def main():
     q = QApplication(sys.argv)
     q.setQuitOnLastWindowClosed(False)
-    q.setWindowIcon(icone())
-    os.makedirs(BASE, exist_ok=True)
-    cfg = ler_config()  # define o idioma das mensagens
-    trava = QLockFile(os.path.join(BASE, "app.lock"))
-    trava.setStaleLockTime(0)
-    if not trava.tryLock(100):  # já está aberto: só traz a janela para a frente
+    q.setWindowIcon(make_icon())
+    os.makedirs(DATA_DIR, exist_ok=True)
+    cfg = load_config()  # sets the language of the messages
+    lock = QLockFile(os.path.join(DATA_DIR, "app.lock"))
+    lock.setStaleLockTime(0)
+    if not lock.tryLock(100):  # already open: just bring the window forward
         s = QLocalSocket()
         s.connectToServer("LegendasAoVivo")
         s.waitForConnected(1000)
         return 0
-    falta = preparar.faltando()
-    if falta and preparar.Preparar(falta).exec() != QDialog.Accepted:
+    missing = setup_models.missing_files()
+    if missing and setup_models.SetupDialog(missing).exec() != QDialog.Accepted:
         return 1
-    j = Legenda()
-    servidor = QLocalServer()
+    j = SubtitleWindow()
+    server = QLocalServer()
     QLocalServer.removeServer("LegendasAoVivo")
-    servidor.newConnection.connect(lambda: (servidor.nextPendingConnection().close(), j.abrir_config()))
-    servidor.listen("LegendasAoVivo")
-    if not cfg["na_bandeja"]:
-        j.abrir_config()
+    server.newConnection.connect(lambda: (server.nextPendingConnection().close(), j.open_settings()))
+    server.listen("LegendasAoVivo")
+    if not cfg["start_in_tray"]:
+        j.open_settings()
     return q.exec()
 
 
 if __name__ == "__main__":
-    sys.exit(principal())
+    sys.exit(main())

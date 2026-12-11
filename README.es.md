@@ -4,7 +4,7 @@
 
 Subtítulos traducidos en tiempo real sobre la pantalla, para **cualquier sonido que suene en tu PC**: YouTube, otros sitios, reproductores y llamadas, incluso cuando el video no tiene subtítulos.
 
-![Estilos de subtítulo](imagens/estilos.png)
+![Estilos de subtítulo](images/styles.png)
 
 ## Qué hace
 
@@ -45,7 +45,7 @@ Windows puede avisar que el programa es desconocido, porque el archivo no tiene 
 
 Minimizar o cerrar la ventana envía la aplicación a la bandeja. Para terminar, usa **Salir**.
 
-![Configuración](imagens/configuracoes.es.png)
+![Configuración](images/settings.es.png)
 
 ## Límites
 

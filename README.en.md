@@ -4,7 +4,7 @@
 
 Real-time translated subtitles on top of your screen, for **any sound playing on your PC**: YouTube, other sites, players and calls, even when the video has no subtitles.
 
-![Subtitle styles](imagens/estilos.png)
+![Subtitle styles](images/styles.png)
 
 ## Features
 
@@ -45,7 +45,7 @@ Windows may warn that the program is unknown, because the file has no paid digit
 
 Minimizing or closing the window sends the app to the tray. Use **Quit** to exit.
 
-![Settings](imagens/configuracoes.en.png)
+![Settings](images/settings.en.png)
 
 ## Limits
 
