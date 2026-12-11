@@ -11,7 +11,7 @@ HF = {
 }
 VOZ = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
        "wespeaker_en_voxceleb_resnet34_LM.onnx")
-VOZ_SHA256 = "\ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b"
+VOZ_SHA256 = "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b"
 
 for pasta, (repo, arquivos) in HF.items():
     for a in arquivos:
